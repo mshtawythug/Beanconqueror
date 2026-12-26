@@ -95,6 +95,10 @@ class DecoderWorker {
 }
 
 let HEARTBEAT_INTERVAL = 1000;
+// Without a notification for this long, the link is treated as stalled. A
+// healthy scale notifies ~20 times per second; the Android BLE stack can take
+// close to a minute to report a link that went silent as disconnected.
+const NOTIFICATION_STALL_TIMEOUT_MS = 3000;
 let CONNECTION_MODE: string = 'V2';
 
 export class AcaiaScale {
@@ -135,6 +139,8 @@ export class AcaiaScale {
     null;
 
   private recievesNotifications: boolean = false;
+  private lastNotificationAt = 0;
+  private onStall: (() => void) | null = null;
   private encodeNotificationRequestSend: boolean = false;
 
   constructor(device_id: string, characteristics: Characteristic[]) {
@@ -409,6 +415,7 @@ export class AcaiaScale {
 
   private handleNotification(value: ArrayBuffer) {
     if (this.connected) {
+      this.lastNotificationAt = Date.now();
       this.worker.addBuffer(value);
       this.heartbeat();
     }
@@ -416,6 +423,16 @@ export class AcaiaScale {
 
   private startHeartbeatMonitor() {
     this.heartbeat_monitor_interval = setInterval(async () => {
+      if (this.isStalled()) {
+        this.logger.info(
+          'No notification for ' +
+            (Date.now() - this.lastNotificationAt) +
+            ' ms, reporting a stalled connection.',
+        );
+        this.stopHeartbeatMonitor();
+        this.onStall?.();
+        return;
+      }
       if (Date.now() > this.last_heartbeat + HEARTBEAT_INTERVAL) {
         if (
           Capacitor.getPlatform() === 'android' ||
@@ -429,6 +446,20 @@ export class AcaiaScale {
         this.logger.info('Sent heartbeat reviving request.');
       }
     }, HEARTBEAT_INTERVAL * 2);
+  }
+
+  public setStallHandler(handler: (() => void) | null) {
+    this.onStall = handler;
+  }
+
+  private isStalled(): boolean {
+    // Only after notifications have flowed once: until then the existing
+    // reviving requests are the right tool.
+    return (
+      this.connected &&
+      this.lastNotificationAt > 0 &&
+      Date.now() - this.lastNotificationAt > NOTIFICATION_STALL_TIMEOUT_MS
+    );
   }
 
   private stopHeartbeatMonitor() {

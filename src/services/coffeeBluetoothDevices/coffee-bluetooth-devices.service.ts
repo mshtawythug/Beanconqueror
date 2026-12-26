@@ -1068,6 +1068,62 @@ export class CoffeeBluetoothDevicesService {
         deviceType,
     );
     let connectFailed = false;
+    const onDisconnected = async () => {
+      const settings = this.uiStettingsStorage.getSettings();
+      if (
+        this.uiHelper.isActualAppStateActive() === false &&
+        settings.bluetooth_scale_stay_connected === false
+      ) {
+        //The app is actually not active, so we ignore the whole disconnect call, because we will connect again when we go active.
+        return;
+      }
+      this.logger.log('AutoConnectScale - Scale device disconnected.');
+      if (_wasConnected === true && settings.scale_id) {
+        if (settings.bluetooth_devices_show_connection_messages === true) {
+          this.uiToast.showInfoToast('SCALE.DISCONNECTED_UNPLANNED');
+        }
+        _wasConnected = false;
+      }
+
+      this.disconnectCallback();
+      if (connectFailed) {
+        // Defensive: the plugin normally doesn't call this after our own
+        // ble.disconnect, but if it does, don't report a second error or
+        // start a reconnect loop for a scale we can't use.
+        return;
+      }
+      errorCallback();
+
+      if (settings.scale_id && settings.scale_id === deviceId) {
+        if (Capacitor.getPlatform() === 'android') {
+          await this.findDeviceWithDirectId(deviceId, 6000);
+          // Give it a short delay before reconnect
+
+          await sleep(500);
+        } else if (Capacitor.getPlatform() === 'ios') {
+          if (settings?.scale_type === ScaleType.LUNAR) {
+            await this.enableIOSBluetooth();
+            await this.findDeviceWithDirectId(deviceId, 6000);
+            // Give it a short delay before reconnect
+
+            await sleep(500);
+          }
+        }
+
+        await sleep(2000);
+
+        // as long as the pressure id is known, and the device id is still the same try to reconnect.
+        this.autoConnectScale(
+          deviceType,
+          deviceId,
+          _scanForDevices,
+          successCallback,
+          errorCallback,
+          _timeout,
+          _wasConnected,
+        );
+      }
+    };
     try {
       ble.connect(
         deviceId,
@@ -1111,6 +1167,7 @@ export class CoffeeBluetoothDevicesService {
             return;
           }
           successCallback();
+          this.reconnectScaleWhenStalled(deviceId, onDisconnected);
 
           try {
             const settings = this.uiStettingsStorage.getSettings();
@@ -1126,64 +1183,40 @@ export class CoffeeBluetoothDevicesService {
             }
           } catch (ex) {}
         },
-        async () => {
-          const settings = this.uiStettingsStorage.getSettings();
-          if (
-            this.uiHelper.isActualAppStateActive() === false &&
-            settings.bluetooth_scale_stay_connected === false
-          ) {
-            //The app is actually not active, so we ignore the whole disconnect call, because we will connect again when we go active.
-            return;
-          }
-          this.logger.log('AutoConnectScale - Scale device disconnected.');
-          if (_wasConnected === true && settings.scale_id) {
-            if (settings.bluetooth_devices_show_connection_messages === true) {
-              this.uiToast.showInfoToast('SCALE.DISCONNECTED_UNPLANNED');
-            }
-            _wasConnected = false;
-          }
-
-          this.disconnectCallback();
-          if (connectFailed) {
-            // Defensive: the plugin normally doesn't call this after our own
-            // ble.disconnect, but if it does, don't report a second error or
-            // start a reconnect loop for a scale we can't use.
-            return;
-          }
-          errorCallback();
-
-          if (settings.scale_id && settings.scale_id === deviceId) {
-            if (Capacitor.getPlatform() === 'android') {
-              await this.findDeviceWithDirectId(deviceId, 6000);
-              // Give it a short delay before reconnect
-
-              await sleep(500);
-            } else if (Capacitor.getPlatform() === 'ios') {
-              if (settings?.scale_type === ScaleType.LUNAR) {
-                await this.enableIOSBluetooth();
-                await this.findDeviceWithDirectId(deviceId, 6000);
-                // Give it a short delay before reconnect
-
-                await sleep(500);
-              }
-            }
-
-            await sleep(2000);
-
-            // as long as the pressure id is known, and the device id is still the same try to reconnect.
-            this.autoConnectScale(
-              deviceType,
-              deviceId,
-              _scanForDevices,
-              successCallback,
-              errorCallback,
-              _timeout,
-              _wasConnected,
-            );
-          }
-        },
+        onDisconnected,
       );
     } catch (ex) {}
+  }
+
+  /**
+   * Some scales go silent while the phone still reports them as connected,
+   * and Android can take close to a minute to notice. When the scale reports
+   * a stalled link, drop it and run the normal reconnect right away.
+   */
+  private reconnectScaleWhenStalled(
+    deviceId: string,
+    onDisconnected: () => Promise<void>,
+  ) {
+    const scale = this.getScale();
+    if (!scale) {
+      return;
+    }
+    let handled = false;
+    scale.connectionStalled.subscribe(() => {
+      if (handled || this.getScale() !== scale) {
+        return;
+      }
+      handled = true;
+      this.logger.log('AutoConnectScale - Scale stopped sending, reconnect.');
+      const reconnect = () => {
+        onDisconnected().catch((error: unknown) => {
+          this.logger.error(
+            'AutoConnectScale - Reconnect failed: ' + JSON.stringify(error),
+          );
+        });
+      };
+      ble.disconnect(deviceId, reconnect, reconnect);
+    });
   }
 
   public async autoConnectPressureDevice(
