@@ -116,6 +116,8 @@ describe('Acaia Open Protocol model rules', () => {
       ),
     ).toBe(true);
     expect(sameUuid('1820', '2A80')).toBe(false);
+    expect(sameUuid(undefined, '1820')).toBe(false);
+    expect(sameUuid('1820', null)).toBe(false);
     expect(sameUuid('FE40', '0000FE40-CC7A-482A-984A-7F2ED5B3E58F')).toBe(
       false,
     );

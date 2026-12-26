@@ -132,6 +132,93 @@ describe('ScaleDecoder', () => {
         0, 0, 3, 2,
       ]);
     });
+
+    it('waits for the first zero item when the reset has not taken effect yet', () => {
+      const reset = decoderFor('PEARLS-1').noteTimerCommand(TimerAction.RESET);
+
+      const { readings } = feedAll(reset, [
+        eventFrame(timerItem(0, 5, 0)),
+        eventFrame(timerItem(0, 0, 2)),
+        eventFrame(timerItem(0, 0, 2)),
+      ]);
+
+      expect(timers(readings).map((timer) => timer.tenths)).toEqual([0, 0, 0]);
+    });
+
+    it('stops zeroing on Onyx when the state byte changes', () => {
+      const reset = decoderFor('ACAIAM-O1').noteTimerCommand(TimerAction.RESET);
+
+      const { readings } = feedAll(reset, [
+        eventFrame([...timerItem(0, 0, 2), 0x01]),
+        eventFrame([...timerItem(0, 0, 2), 0x02]),
+      ]);
+
+      expect(
+        timers(readings).map((timer) => [timer.tenths, timer.state]),
+      ).toEqual([
+        [0, 'running'],
+        [2, 'stopped'],
+      ]);
+    });
+  });
+
+  describe('reset before start (section 5.5)', () => {
+    it('takes the Onyx timer state from the timer item', () => {
+      const { decoder } = feedAll(decoderFor('ACAIAM-O1'), [
+        eventFrame([...timerItem(0, 3, 0), 0x01]),
+      ]);
+
+      expect(decoder.timerState).toBe('running');
+      expect(decoder.needsResetBeforeStart()).toBeFalse();
+    });
+
+    it('resets first when Onyx reports a stopped timer', () => {
+      const { decoder } = feedAll(decoderFor('ACAIAM-O1'), [
+        eventFrame([...timerItem(0, 3, 0), 0x02]),
+      ]);
+
+      expect(decoder.needsResetBeforeStart()).toBeTrue();
+    });
+
+    it('resets first when Pyxis2 reports a stopped timer', () => {
+      const { decoder } = feedAll(decoderFor('ACAIAS-P1'), [
+        timerMessage(0x02),
+      ]);
+
+      expect(decoder.needsResetBeforeStart()).toBeTrue();
+    });
+
+    it('uses the last command sent while the state is unknown', () => {
+      const fresh = decoderFor('ACAIAS-P1');
+
+      expect(fresh.needsResetBeforeStart()).toBeFalse();
+      expect(
+        fresh.noteTimerCommand(TimerAction.START).needsResetBeforeStart(),
+      ).toBeFalse();
+      expect(
+        fresh.noteTimerCommand(TimerAction.RESET).needsResetBeforeStart(),
+      ).toBeFalse();
+      expect(
+        fresh.noteTimerCommand(TimerAction.STOP).needsResetBeforeStart(),
+      ).toBeTrue();
+    });
+
+    it('forgets the Onyx item state after a timer command', () => {
+      const { decoder } = feedAll(decoderFor('ACAIAM-O1'), [
+        eventFrame([...timerItem(0, 3, 0), 0x02]),
+      ]);
+
+      const started = decoder.noteTimerCommand(TimerAction.START);
+
+      expect(started.timerState).toBeNull();
+      expect(started.needsResetBeforeStart()).toBeFalse();
+    });
+
+    it('never asks for a reset on models without the rule', () => {
+      const stopped = decoderFor('PEARLS-1').noteTimerCommand(TimerAction.STOP);
+
+      expect(stopped.needsResetBeforeStart()).toBeFalse();
+    });
   });
 
   describe('timer messages (section 6.8)', () => {

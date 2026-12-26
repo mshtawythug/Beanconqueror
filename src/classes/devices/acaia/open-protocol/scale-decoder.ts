@@ -50,6 +50,13 @@ interface DecoderState {
    * one and after every timer command, since the scale reports only changes made on it.
    */
   readonly timerState: TimerState | null;
+  /**
+   * State byte of the most recent timer item (Onyx sends one, section 6.3). Null when the
+   * model sends none, and after every timer command until the next item.
+   */
+  readonly itemTimerState: TimerState | null;
+  /** The last timer command sent on this connection. */
+  readonly lastTimerCommand: TimerAction | null;
   /** A reset was sent and its first zero reading has not arrived yet (section 6.3). */
   readonly awaitsResetReading: boolean;
   /** The timer item the scale keeps repeating after a reset, shown as zero. */
@@ -60,6 +67,8 @@ const INITIAL_STATE: DecoderState = {
   reader: new FrameReader(),
   statusUnit: null,
   timerState: null,
+  itemTimerState: null,
+  lastTimerCommand: null,
   awaitsResetReading: false,
   resetResidue: null,
 };
@@ -76,13 +85,29 @@ export class ScaleDecoder {
   }
 
   /**
-   * The timer state the scale last reported in a timer message, or null when it is not
-   * known: before the first one, and after every timer command until the next one. Use it
-   * with `rules.resetBeforeStart`: on Onyx and Pyxis2, send a reset before a start unless
-   * the state is 'ready'.
+   * The timer state the scale last reported, or null when it is not known: before its first
+   * report, and after every timer command until the next one. Pyxis2 reports it in timer
+   * messages (section 6.8), Onyx in the state byte of its timer items (section 6.3).
    */
   public get timerState(): TimerState | null {
-    return this.state.timerState;
+    return this.state.timerState ?? this.state.itemTimerState;
+  }
+
+  /**
+   * Whether a start must be preceded by a reset (section 5.5): on Onyx and Pyxis2 a stopped
+   * timer ignores start. Uses the reported state when known, otherwise the last command
+   * sent. When neither is known it returns false, since resetting a running timer would
+   * restart it. Evaluate it when the start is about to be written.
+   */
+  public needsResetBeforeStart(): boolean {
+    if (!this.rules.resetBeforeStart) {
+      return false;
+    }
+    const known = this.timerState;
+    if (known !== null) {
+      return known === 'stopped';
+    }
+    return this.state.lastTimerCommand === TimerAction.STOP;
   }
 
   /** Call this for every timer command sent; it returns the decoder to use next. */
@@ -90,6 +115,8 @@ export class ScaleDecoder {
     return new ScaleDecoder(this.rules, {
       ...this.state,
       timerState: null,
+      itemTimerState: null,
+      lastTimerCommand: action,
       awaitsResetReading:
         this.state.awaitsResetReading || action === TimerAction.RESET,
     });
@@ -191,7 +218,10 @@ export class ScaleDecoder {
     initial: DecoderState,
     item: TimerReading,
   ): { state: DecoderState; reading: TimerReading } {
-    let state = initial;
+    let state =
+      item.state === null
+        ? initial
+        : { ...initial, itemTimerState: item.state };
     if (state.awaitsResetReading && item.minutes === 0 && item.seconds === 0) {
       state = { ...state, awaitsResetReading: false, resetResidue: item };
     }

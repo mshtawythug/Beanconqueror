@@ -63,9 +63,10 @@ function sendTimer(action: TimerAction) {
   decoder = decoder.noteTimerCommand(action);
 }
 
-// Start. On Onyx and Pyxis2, a stopped timer ignores start: reset first.
+// Start. On Onyx and Pyxis2, a stopped timer ignores start: reset first. Decide when the
+// start is about to be written, not when it is queued.
 if (rules.hasTimer) {
-  if (rules.resetBeforeStart && decoder.timerState !== 'ready') {
+  if (decoder.needsResetBeforeStart()) {
     sendTimer(TimerAction.RESET);
     setTimeout(() => sendTimer(TimerAction.START), TIMER_COMMAND_GAP_MS);
   } else {

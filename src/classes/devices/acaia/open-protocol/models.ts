@@ -178,7 +178,10 @@ const SHORT_UUID_32 = /^[0-9a-f]{8}$/;
  * `'00001820'` and `'00001820-0000-1000-8000-00805F9B34FB'` all match. Platforms report
  * UUIDs in different forms, so compare with this rather than `===`.
  */
-export function sameUuid(a: string, b: string): boolean {
+export function sameUuid(a: unknown, b: unknown): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') {
+    return false;
+  }
   return fullUuid(a) === fullUuid(b);
 }
 
