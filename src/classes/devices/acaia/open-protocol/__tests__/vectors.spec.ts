@@ -6,6 +6,7 @@
  */
 import {
   checksum,
+  encodeFrame,
   EventItem,
   formatWeight,
   FrameReader,
@@ -71,6 +72,15 @@ describe('Acaia Open Protocol vectors', () => {
       it(testCase.name, () => {
         expect(toHex(builders[testCase.name]())).toBe(testCase.frame);
       });
+
+      it(`${testCase.name}: frame encodes its type and payload`, () => {
+        const frame = encodeFrame({
+          type: parseInt(testCase.type, 16),
+          payload: hex(testCase.payload),
+        });
+
+        expect(toHex(frame)).toBe(testCase.frame);
+      });
     }
   });
 
@@ -113,6 +123,8 @@ describe('Acaia Open Protocol vectors', () => {
         expect(status?.batteryPercent ?? null).toBe(testCase.battery);
         if ('unit' in testCase) {
           expect(status?.unit ?? null).toBe(testCase.unit);
+        } else if (!('unit_offset' in testCase)) {
+          expect(status?.unit ?? null).toBeNull();
         }
       });
     }

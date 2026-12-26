@@ -30,6 +30,12 @@ export const USUAL_EVENT_INTERVALS: EventIntervals = {
   timer: 0.5,
 };
 
+const TIMER_ACTIONS: ReadonlySet<number> = new Set([
+  TimerAction.START,
+  TimerAction.RESET,
+  TimerAction.STOP,
+]);
+
 const TENTH_OF_SECOND = 0.1;
 const TEN_SECONDS = 10;
 const BYTE_MAX = 0xff;
@@ -82,6 +88,9 @@ export function statusRequestCommand(): Uint8Array {
  * a connection and goes up by one for each one after it; use {@link TimerCounter}.
  */
 export function timerCommand(action: TimerAction, counter: number): Uint8Array {
+  if (!TIMER_ACTIONS.has(action)) {
+    throw new RangeError(`Timer action must be 0, 1 or 2, got ${action}`);
+  }
   if (!Number.isInteger(counter) || counter < 0 || counter > BYTE_MAX) {
     throw new RangeError(`Timer counter must be 0 to 255, got ${counter}`);
   }

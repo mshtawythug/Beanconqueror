@@ -77,12 +77,21 @@ export interface ModelRules {
 
 /** Identify a model from an advertised Bluetooth name, or null when it is not supported. */
 export function modelForName(advertisedName: string): ScaleModel | null {
+  if (typeof advertisedName !== 'string') {
+    return null;
+  }
   const match = longestPrefix(advertisedName);
   return match === null ? null : match[1];
 }
 
-/** The rules for a scale, from its advertised name, or null when it is not supported. */
+/**
+ * The rules for a scale, from its advertised name, or null when it is not supported. A
+ * missing name (not a string) is not supported.
+ */
 export function rulesForName(advertisedName: string): ModelRules | null {
+  if (typeof advertisedName !== 'string') {
+    return null;
+  }
   const match = longestPrefix(advertisedName);
   if (match === null) {
     return null;
@@ -144,7 +153,7 @@ export interface ScaleService {
 
 /**
  * The three services, in no particular order. Discover the scale's services and use the
- * one it offers; do not choose it from the name.
+ * one it offers; do not choose it from the name. Match them with {@link sameUuid}.
  */
 export const SCALE_SERVICES: readonly ScaleService[] = [
   { service: '1820', notify: '2A80', write: '2A80' },
@@ -159,3 +168,27 @@ export const SCALE_SERVICES: readonly ScaleService[] = [
     write: '0000FE41-8E22-4541-9D4C-21EDAE82ED19',
   },
 ];
+
+const BLUETOOTH_BASE_UUID_SUFFIX = '-0000-1000-8000-00805f9b34fb';
+const SHORT_UUID = /^[0-9a-f]{4}$/;
+const SHORT_UUID_32 = /^[0-9a-f]{8}$/;
+
+/**
+ * Whether two Bluetooth UUIDs are the same, whatever their case or form: `'1820'`,
+ * `'00001820'` and `'00001820-0000-1000-8000-00805F9B34FB'` all match. Platforms report
+ * UUIDs in different forms, so compare with this rather than `===`.
+ */
+export function sameUuid(a: string, b: string): boolean {
+  return fullUuid(a) === fullUuid(b);
+}
+
+function fullUuid(uuid: string): string {
+  const lower = uuid.toLowerCase();
+  if (SHORT_UUID.test(lower)) {
+    return `0000${lower}${BLUETOOTH_BASE_UUID_SUFFIX}`;
+  }
+  if (SHORT_UUID_32.test(lower)) {
+    return `${lower}${BLUETOOTH_BASE_UUID_SUFFIX}`;
+  }
+  return lower;
+}

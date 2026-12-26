@@ -126,18 +126,38 @@ describe('Acaia Open Protocol: Pyxis2 regressions (PR #1231)', () => {
       expect(decoded).toEqual(pour.expected.weights);
       expect(validFrames).toBe(pour.expected.validFrames);
       expect(errors).toBe(pour.expected.errors);
-      // Ali weighed 45.89 g on the scale display at the end of this pour.
+      // The scale display read 45.89 g at the end of this pour.
       expect(decoded[decoded.length - 1]).toBe('45.92');
     });
 
-    it('delivers a weight about every 0.1 s during the pour', () => {
-      // The old decoder delivered 41 weights in this pour, with gaps up to 2 s.
+    it('delivers every weight of the pour, not just some', () => {
+      // The old decoder delivered 41 weights in this pour. With the 0x33 bug back, 594.
       const { readings } = decodeAll(pour.chunks);
 
-      expect(weights(readings).length).toBeGreaterThan(550);
+      expect(weights(readings).length).toBe(602);
     });
 
-    it('reads Pyxis2 status unit at offset 4 and timer messages', () => {
+    it('reads the Pyxis2 status unit at offset 4, not offset 2', () => {
+      // Length 0x0d, battery 0x4f, then ounces (05) at offset 2 and grams (00) at 4.
+      const grams = decodeAll([
+        'ef dd 08 0d 4f 05 00 00 00 00 00 00 00 00 00 00 12 4f',
+      ]);
+      // Grams (00) at offset 2 and ounces (05) at offset 4.
+      const ounces = decodeAll([
+        'ef dd 08 0d 4f 00 00 05 00 00 00 00 00 00 00 00 12 4f',
+      ]);
+
+      expect(grams.errors).toBe(0);
+      expect(ounces.errors).toBe(0);
+      expect(grams.readings).toEqual([
+        { kind: 'status', status: { batteryPercent: 0x4f, unit: 'g' } },
+      ]);
+      expect(ounces.readings).toEqual([
+        { kind: 'status', status: { batteryPercent: 0x4f, unit: 'oz' } },
+      ]);
+    });
+
+    it('reads the status and timer messages of the captured pour', () => {
       const { readings } = decodeAll(pour.chunks);
       const status = readings.find((reading) => reading.kind === 'status');
       const timerStates = readings
@@ -155,31 +175,48 @@ describe('Acaia Open Protocol: Pyxis2 regressions (PR #1231)', () => {
   });
 
   describe('silent scale (667704c)', () => {
-    const lastFrameAt = 100_000;
+    const startedAt = 100_000;
+    const lastFrameAt = 103_000;
 
     it('is not lost while frames keep arriving', () => {
       expect(
-        isConnectionLost(lastFrameAt, lastFrameAt + CONNECTION_TIMEOUT_MS),
+        isConnectionLost(
+          lastFrameAt,
+          startedAt,
+          lastFrameAt + CONNECTION_TIMEOUT_MS - 1,
+        ),
       ).toBe(false);
     });
 
     it('is lost once no frame has arrived for 5 s, even if writes still succeed', () => {
       expect(
-        isConnectionLost(lastFrameAt, lastFrameAt + CONNECTION_TIMEOUT_MS + 1),
+        isConnectionLost(
+          lastFrameAt,
+          startedAt,
+          lastFrameAt + CONNECTION_TIMEOUT_MS,
+        ),
       ).toBe(true);
       expect(CONNECTION_TIMEOUT_MS).toBe(5000);
     });
 
-    it('re-identifies instead of reconnecting before the first frame', () => {
-      expect(isConnectionLost(null, lastFrameAt + 60_000)).toBe(false);
-      expect(shouldRetryIdentify(lastFrameAt, null, lastFrameAt + 1000)).toBe(
-        true,
-      );
-      expect(shouldRetryIdentify(lastFrameAt, null, lastFrameAt + 999)).toBe(
-        false,
-      );
+    it('is lost 5 s after the start when the scale never answers', () => {
       expect(
-        shouldRetryIdentify(lastFrameAt, lastFrameAt + 10, lastFrameAt + 5000),
+        isConnectionLost(
+          null,
+          startedAt,
+          startedAt + CONNECTION_TIMEOUT_MS - 1,
+        ),
+      ).toBe(false);
+      expect(
+        isConnectionLost(null, startedAt, startedAt + CONNECTION_TIMEOUT_MS),
+      ).toBe(true);
+    });
+
+    it('re-identifies every second until the first frame', () => {
+      expect(shouldRetryIdentify(startedAt, null, startedAt + 1000)).toBe(true);
+      expect(shouldRetryIdentify(startedAt, null, startedAt + 999)).toBe(false);
+      expect(
+        shouldRetryIdentify(startedAt, startedAt + 10, startedAt + 5000),
       ).toBe(false);
     });
   });

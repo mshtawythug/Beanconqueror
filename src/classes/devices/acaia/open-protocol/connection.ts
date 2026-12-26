@@ -50,14 +50,19 @@ export function shouldRetryIdentify(
 }
 
 /**
- * Whether the connection counts as lost: frames have stopped for longer than
- * CONNECTION_TIMEOUT_MS. Before the first frame, the identify retries apply instead.
+ * Whether the connection counts as lost: no valid frame for CONNECTION_TIMEOUT_MS or more.
+ * The clock starts when the sequence starts, so a scale that never answers identify is
+ * also lost after 5 s, while the identify retries run (as in Acaia's reference session).
+ *
+ * @param lastFrameAt when the last valid frame arrived, or null before the first one
+ * @param startedAt when the connection sequence started (step 2 or 3)
  */
 export function isConnectionLost(
   lastFrameAt: number | null,
+  startedAt: number,
   now: number,
 ): boolean {
-  return lastFrameAt !== null && now - lastFrameAt > CONNECTION_TIMEOUT_MS;
+  return now - (lastFrameAt ?? startedAt) >= CONNECTION_TIMEOUT_MS;
 }
 
 /** How long to wait before the next timer command may be written. */

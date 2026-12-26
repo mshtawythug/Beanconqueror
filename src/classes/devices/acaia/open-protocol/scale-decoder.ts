@@ -1,11 +1,14 @@
 /**
  * Turns notification bytes from one connected scale into readings, applying the model
- * rules: weight decimals from the status unit on Cinco and Pyxis (section 6.7), the unit
- * offset of status messages (section 6.5), and Pyxis2 timer messages (section 6.8).
+ * rules: the unit offset of status messages (section 6.5), weight decimals from the status
+ * unit on Cinco and Pyxis (section 6.7), the timer after a reset (section 6.3) and Pyxis2
+ * timer messages (section 6.8).
  *
- * The decoder is a value: `feed` returns the decoder for the next notification. Create a
- * new one for every connection.
+ * The decoder is a value: `feed` and `noteTimerCommand` return the decoder to use next.
+ * Create a new one for every connection. The behaviour follows Acaia's reference session
+ * (python/src/acaia_sdk/_session/core.py at the pinned commit).
  */
+import { TimerAction } from './commands';
 import { MessageType } from './frame';
 import { FrameError, FrameReader } from './frame-reader';
 import {
@@ -37,17 +40,64 @@ export interface DecodeResult {
   readonly errors: FrameError[];
 }
 
+/** What the decoder remembers between notifications. */
+interface DecoderState {
+  readonly reader: FrameReader;
+  /** Unit from the most recent status message, if the model reports it. */
+  readonly statusUnit: WeightUnit | null;
+  /**
+   * Timer state from the most recent timer message (section 6.8). Null before the first
+   * one and after every timer command, since the scale reports only changes made on it.
+   */
+  readonly timerState: TimerState | null;
+  /** A reset was sent and its first zero reading has not arrived yet (section 6.3). */
+  readonly awaitsResetReading: boolean;
+  /** The timer item the scale keeps repeating after a reset, shown as zero. */
+  readonly resetResidue: TimerReading | null;
+}
+
+const INITIAL_STATE: DecoderState = {
+  reader: new FrameReader(),
+  statusUnit: null,
+  timerState: null,
+  awaitsResetReading: false,
+  resetResidue: null,
+};
+
 export class ScaleDecoder {
   constructor(
     public readonly rules: ModelRules,
-    private readonly reader: FrameReader = new FrameReader(),
-    /** Unit from the most recent status message, if the model reports it. */
-    public readonly statusUnit: WeightUnit | null = null,
+    private readonly state: DecoderState = INITIAL_STATE,
   ) {}
 
+  /** Unit from the most recent status message, if the model reports it. */
+  public get statusUnit(): WeightUnit | null {
+    return this.state.statusUnit;
+  }
+
+  /**
+   * The timer state the scale last reported in a timer message, or null when it is not
+   * known: before the first one, and after every timer command until the next one. Use it
+   * with `rules.resetBeforeStart`: on Onyx and Pyxis2, send a reset before a start unless
+   * the state is 'ready'.
+   */
+  public get timerState(): TimerState | null {
+    return this.state.timerState;
+  }
+
+  /** Call this for every timer command sent; it returns the decoder to use next. */
+  public noteTimerCommand(action: TimerAction): ScaleDecoder {
+    return new ScaleDecoder(this.rules, {
+      ...this.state,
+      timerState: null,
+      awaitsResetReading:
+        this.state.awaitsResetReading || action === TimerAction.RESET,
+    });
+  }
+
   public feed(notification: ArrayLike<number>): DecodeResult {
-    const { reader, results } = this.reader.feed(notification);
-    let statusUnit = this.statusUnit;
+    const { reader, results } = this.state.reader.feed(notification);
+    let state: DecoderState = { ...this.state, reader };
     const readings: ScaleReading[] = [];
     const errors: FrameError[] = [];
     let validFrames = 0;
@@ -57,46 +107,113 @@ export class ScaleDecoder {
         continue;
       }
       validFrames++;
-      const { payload } = result.frame;
-      switch (result.frame.type) {
-        case MessageType.STATUS: {
-          const status = readStatus(payload, this.rules.statusUnitOffset);
-          if (status !== null) {
-            statusUnit = status.unit ?? statusUnit;
-            readings.push({ kind: 'status', status });
-          }
-          break;
-        }
-        case MessageType.EVENT:
-          for (const item of readEventItems(
-            payload,
-            this.rules.timerItemLength,
-          )) {
-            readings.push(
-              item.kind === 'weight' && this.rules.decimalsFromStatus
-                ? withStatusDecimals(item, statusUnit)
-                : item,
-            );
-          }
-          break;
-        case MessageType.TIMER: {
-          const state = this.rules.sendsTimerMessages
-            ? readTimerMessage(payload)
-            : null;
-          if (state !== null) {
-            readings.push({ kind: 'timer-state', state });
-          }
-          break;
-        }
-        default:
-          break;
-      }
+      const decoded = this.decodeFrame(
+        state,
+        result.frame.type,
+        result.frame.payload,
+      );
+      state = decoded.state;
+      readings.push(...decoded.readings);
     }
     return {
-      decoder: new ScaleDecoder(this.rules, reader, statusUnit),
+      decoder: new ScaleDecoder(this.rules, state),
       readings,
       validFrames,
       errors,
     };
   }
+
+  private decodeFrame(
+    state: DecoderState,
+    type: MessageType,
+    payload: Uint8Array,
+  ): { state: DecoderState; readings: ScaleReading[] } {
+    switch (type) {
+      case MessageType.STATUS: {
+        const status = readStatus(payload, this.rules.statusUnitOffset);
+        if (status === null) {
+          return { state, readings: [] };
+        }
+        return {
+          state: { ...state, statusUnit: status.unit ?? state.statusUnit },
+          readings: [{ kind: 'status', status }],
+        };
+      }
+      case MessageType.EVENT:
+        return this.decodeEvent(state, payload);
+      case MessageType.TIMER: {
+        const timerState = this.rules.sendsTimerMessages
+          ? readTimerMessage(payload)
+          : null;
+        if (timerState === null) {
+          return { state, readings: [] };
+        }
+        return {
+          state: { ...state, timerState },
+          readings: [{ kind: 'timer-state', state: timerState }],
+        };
+      }
+      default:
+        return { state, readings: [] };
+    }
+  }
+
+  private decodeEvent(
+    initial: DecoderState,
+    payload: Uint8Array,
+  ): { state: DecoderState; readings: ScaleReading[] } {
+    let state = initial;
+    const readings: ScaleReading[] = [];
+    for (const item of readEventItems(payload, this.rules.timerItemLength)) {
+      if (item.kind === 'weight') {
+        readings.push(
+          this.rules.decimalsFromStatus
+            ? withStatusDecimals(item, state.statusUnit)
+            : item,
+        );
+      } else if (item.kind === 'timer') {
+        const timer = this.decodeTimer(state, item);
+        state = timer.state;
+        readings.push(timer.reading);
+      } else {
+        readings.push(item);
+      }
+    }
+    return { state, readings };
+  }
+
+  /**
+   * Report the timer as zero after a reset while the scale repeats the same item: Pearl
+   * sends `00 00 02` after every reset, which would read 0.2 s (section 6.3). A timer item
+   * without a state byte takes the state of the last timer message.
+   */
+  private decodeTimer(
+    initial: DecoderState,
+    item: TimerReading,
+  ): { state: DecoderState; reading: TimerReading } {
+    let state = initial;
+    if (state.awaitsResetReading && item.minutes === 0 && item.seconds === 0) {
+      state = { ...state, awaitsResetReading: false, resetResidue: item };
+    }
+    let reading = item;
+    if (sameTimer(item, state.resetResidue)) {
+      reading = { ...item, tenths: 0 };
+    } else {
+      state = { ...state, resetResidue: null };
+    }
+    if (this.rules.sendsTimerMessages && reading.state === null) {
+      reading = { ...reading, state: state.timerState };
+    }
+    return { state, reading };
+  }
+}
+
+function sameTimer(a: TimerReading, b: TimerReading | null): boolean {
+  return (
+    b !== null &&
+    a.minutes === b.minutes &&
+    a.seconds === b.seconds &&
+    a.tenths === b.tenths &&
+    a.state === b.state
+  );
 }
