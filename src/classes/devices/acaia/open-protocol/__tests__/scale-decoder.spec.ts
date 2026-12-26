@@ -203,6 +203,16 @@ describe('ScaleDecoder', () => {
       ).toBeTrue();
     });
 
+    it('treats an unlisted Onyx state byte as an unknown state', () => {
+      const { decoder } = feedAll(decoderFor('ACAIAM-O1'), [
+        eventFrame([...timerItem(0, 3, 0), 0x02]),
+        eventFrame([...timerItem(0, 3, 1), 0x09]),
+      ]);
+
+      expect(decoder.timerState).toBeNull();
+      expect(decoder.needsResetBeforeStart()).toBeFalse();
+    });
+
     it('forgets the Onyx item state after a timer command', () => {
       const { decoder } = feedAll(decoderFor('ACAIAM-O1'), [
         eventFrame([...timerItem(0, 3, 0), 0x02]),

@@ -218,10 +218,11 @@ export class ScaleDecoder {
     initial: DecoderState,
     item: TimerReading,
   ): { state: DecoderState; reading: TimerReading } {
+    // A 4-byte item always reports a state; an unlisted state byte makes it unknown.
     let state =
-      item.state === null
-        ? initial
-        : { ...initial, itemTimerState: item.state };
+      this.rules.timerItemLength === 4
+        ? { ...initial, itemTimerState: item.state }
+        : initial;
     if (state.awaitsResetReading && item.minutes === 0 && item.seconds === 0) {
       state = { ...state, awaitsResetReading: false, resetResidue: item };
     }
